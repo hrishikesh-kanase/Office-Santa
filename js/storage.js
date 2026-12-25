@@ -1,20 +1,10 @@
 /* =========================================================================
  * Office Santa — Data layer
  * -------------------------------------------------------------------------
- * All persistence goes through `DataStore`, which talks to a small async
- * key/value *adapter*. The default adapter uses localStorage, so the app works
- * offline with zero setup. To move to a real backend, implement the same
- * adapter interface (get / set / remove) or replace the DataStore methods with
- * table-level calls — the UI only ever uses the async DataStore API below.
- *
- *   DataStore.getEmployees()                     -> Employee[]
- *   DataStore.upsertEmployees(list, {replace})   -> {added, updated, total}
- *   DataStore.deleteEmployee(email)
- *   DataStore.getNominations() / addNominations(list) / markNominationsRead(ids)
- *   DataStore.getReplies()     / addReply(reply)       / markRepliesRead(ids)
- *   DataStore.getSettings()    / updateSettings(patch)
- *   DataStore.getSession()     / setSession(email) / clearSession()
- *   DataStore.resetAll(seed)
+ * Uses the Vercel Serverless API (`/api/store`, backed by Neon Postgres)
+ * whenever available so all employees and Admin share live data across
+ * devices. Automatically falls back to localStorage when opened offline
+ * or via a static-only server (e.g. file://).
  *
  * Data model
  *   Employee   { empId, name, email, team, floor, role, manager, doj }
@@ -22,7 +12,7 @@
  *                message, isSecret, encryptedMessage, batchId, createdAt, read }
  *   Reply      { id, nominationId, fromEmail, toEmail, emoji, message,
  *                createdAt, read }
- *   Settings   { allowSelfNomination, showLeaderboard }
+ *   Settings   { allowSelfNomination, showLeaderboard, companyLogo }
  * ========================================================================= */
 (function (global) {
   'use strict';
@@ -37,14 +27,16 @@
     session: PREFIX + 'session',
   };
   const DEFAULT_SETTINGS = { allowSelfNomination: false, showLeaderboard: true, companyLogo: '' };
+  const API_URL = '/api/store';
 
   const uid = () =>
     global.crypto && crypto.randomUUID
       ? crypto.randomUUID()
       : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
   const norm = (e) => String(e || '').trim().toLowerCase();
+  const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim();
 
-  /* ---------- Adapters ---------------------------------------------------- */
+  /* ---------- LocalStorage Adapter (offline fallback) --------------------- */
   class LocalStorageAdapter {
     async get(key, fallback) {
       try {
@@ -62,25 +54,6 @@
     }
   }
 
-  /*
-   * Example: Supabase-backed adapter (drop-in, document-style storage).
-   * Create table `kv (key text primary key, value jsonb)` and then:
-   *
-   * class SupabaseAdapter {
-   *   constructor(client) { this.db = client; }
-   *   async get(key, fallback) {
-   *     const { data } = await this.db.from('kv').select('value').eq('key', key).maybeSingle();
-   *     return data ? data.value : fallback;
-   *   }
-   *   async set(key, value) { await this.db.from('kv').upsert({ key, value }); }
-   *   async remove(key) { await this.db.from('kv').delete().eq('key', key); }
-   * }
-   * window.DataStore = createStore(new SupabaseAdapter(supabase.createClient(URL, ANON_KEY)));
-   *
-   * For production, prefer proper tables (employees / nominations / replies)
-   * with row-level security and swap the method bodies in createStore().
-   */
-
   // Session is per-browser-tab so you can test two employees side by side.
   const session = {
     get: () => sessionStorage.getItem(KEYS.session),
@@ -88,20 +61,99 @@
     clear: () => sessionStorage.removeItem(KEYS.session),
   };
 
+  /* ---------- API helpers ------------------------------------------------- */
+  async function apiGet(viewerEmail) {
+    const q = viewerEmail ? `?viewer=${encodeURIComponent(norm(viewerEmail))}` : '';
+    const res = await fetch(API_URL + q, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`API GET failed (${res.status})`);
+    const data = await res.json();
+    if (!data || !data.ok) throw new Error(data?.error || 'API GET failed');
+    return data;
+  }
+
+  async function apiPost(payload) {
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data?.error || `API POST failed (${res.status})`);
+    return data;
+  }
+
   /* ---------- Store ------------------------------------------------------- */
   function createStore(adapter) {
     const list = (key) => adapter.get(key, []);
+    let mode = 'local'; // 'api' | 'local'
+    let cached = null;
+
+    async function localLoadAll() {
+      const [employees, nominations, replies, settings] = await Promise.all([
+        list(KEYS.employees),
+        list(KEYS.nominations),
+        list(KEYS.replies),
+        adapter.get(KEYS.settings, {}),
+      ]);
+      return {
+        employees,
+        nominations,
+        replies,
+        settings: { ...DEFAULT_SETTINGS, ...settings },
+      };
+    }
 
     return {
       PREFIX,
       uid,
+      get mode() {
+        return mode;
+      },
 
       async init(seed) {
+        if (location.protocol === 'http:' || location.protocol === 'https:') {
+          try {
+            const probe = await apiGet(session.get());
+            mode = 'api';
+            if (!probe.seeded && seed) {
+              await apiPost({ action: 'initSeed', employees: seed.employees });
+              cached = await apiGet(session.get());
+            } else {
+              cached = probe;
+            }
+            return;
+          } catch (err) {
+            console.warn('[DataStore] /api/store unavailable, falling back to localStorage:', err.message);
+          }
+        }
+        mode = 'local';
         const seeded = await adapter.get(KEYS.seeded, false);
         if (!seeded && seed) await this.resetAll(seed);
       },
 
+      async loadAll(viewerEmail) {
+        if (mode === 'api') {
+          if (cached && viewerEmail === undefined) {
+            const c = cached;
+            cached = null;
+            return c;
+          }
+          cached = null;
+          return apiGet(viewerEmail ?? session.get());
+        }
+        return localLoadAll();
+      },
+
       async resetAll(seed) {
+        if (mode === 'api') {
+          await apiPost({
+            action: 'resetAll',
+            actorEmail: session.get(),
+            employees: seed.employees.map((e) => ({ ...e, email: norm(e.email) })),
+          });
+          cached = null;
+          return;
+        }
         await adapter.set(KEYS.employees, seed.employees.map((e) => ({ ...e, email: norm(e.email) })));
         await adapter.set(KEYS.nominations, seed.buildNominations(uid));
         await adapter.set(KEYS.replies, seed.buildReplies ? seed.buildReplies(uid) : []);
@@ -110,9 +162,21 @@
       },
 
       /* Employees */
-      getEmployees: () => list(KEYS.employees),
+      async getEmployees() {
+        if (mode === 'api') return (await apiGet(session.get())).employees;
+        return list(KEYS.employees);
+      },
 
       async upsertEmployees(incoming, { replace = false } = {}) {
+        if (mode === 'api') {
+          const r = await apiPost({
+            action: 'upsertEmployees',
+            actorEmail: session.get(),
+            employees: incoming,
+            replace,
+          });
+          return { added: r.added, updated: r.updated, total: r.total };
+        }
         const current = replace ? [] : await list(KEYS.employees);
         const map = new Map(current.map((e) => [norm(e.email), e]));
         let added = 0;
@@ -120,7 +184,6 @@
         for (const raw of incoming) {
           const email = norm(raw.email);
           if (!email) continue;
-          const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim();
           const emp = {
             empId: clean(raw.empId),
             name: clean(raw.name),
@@ -141,14 +204,25 @@
       },
 
       async deleteEmployee(email) {
+        if (mode === 'api') {
+          await apiPost({ action: 'deleteEmployee', actorEmail: session.get(), email: norm(email) });
+          return;
+        }
         const all = await list(KEYS.employees);
         await adapter.set(KEYS.employees, all.filter((e) => norm(e.email) !== norm(email)));
       },
 
       /* Nominations */
-      getNominations: () => list(KEYS.nominations),
+      async getNominations() {
+        if (mode === 'api') return (await apiGet(session.get())).nominations;
+        return list(KEYS.nominations);
+      },
 
       async addNominations(items) {
+        if (mode === 'api') {
+          const r = await apiPost({ action: 'addNominations', items });
+          return r.created || [];
+        }
         const all = await list(KEYS.nominations);
         const now = new Date().toISOString();
         const created = items.map((n) => ({
@@ -164,15 +238,26 @@
       },
 
       async markNominationsRead(ids) {
+        if (mode === 'api') {
+          await apiPost({ action: 'markNominationsRead', viewerEmail: session.get(), ids });
+          return;
+        }
         const set = new Set(ids);
         const all = await list(KEYS.nominations);
         await adapter.set(KEYS.nominations, all.map((n) => (set.has(n.id) ? { ...n, read: true } : n)));
       },
 
       /* Thank-you-back replies */
-      getReplies: () => list(KEYS.replies),
+      async getReplies() {
+        if (mode === 'api') return (await apiGet(session.get())).replies;
+        return list(KEYS.replies);
+      },
 
       async addReply(reply) {
+        if (mode === 'api') {
+          const r = await apiPost({ action: 'addReply', reply });
+          return r.reply;
+        }
         const all = await list(KEYS.replies);
         const created = {
           id: uid(),
@@ -188,6 +273,10 @@
       },
 
       async markRepliesRead(ids) {
+        if (mode === 'api') {
+          await apiPost({ action: 'markRepliesRead', viewerEmail: session.get(), ids });
+          return;
+        }
         const set = new Set(ids);
         const all = await list(KEYS.replies);
         await adapter.set(KEYS.replies, all.map((r) => (set.has(r.id) ? { ...r, read: true } : r)));
@@ -195,9 +284,14 @@
 
       /* Settings */
       async getSettings() {
+        if (mode === 'api') return { ...DEFAULT_SETTINGS, ...(await apiGet(session.get())).settings };
         return { ...DEFAULT_SETTINGS, ...(await adapter.get(KEYS.settings, {})) };
       },
       async updateSettings(patch) {
+        if (mode === 'api') {
+          const r = await apiPost({ action: 'updateSettings', actorEmail: session.get(), patch });
+          return { ...DEFAULT_SETTINGS, ...r.settings };
+        }
         const next = { ...(await this.getSettings()), ...patch };
         await adapter.set(KEYS.settings, next);
         return next;

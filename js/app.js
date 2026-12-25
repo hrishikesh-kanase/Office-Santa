@@ -188,12 +188,8 @@
 
   /* ----------------------------------------------------------------- data */
   async function refresh() {
-    const [employees, nominations, replies, settings] = await Promise.all([
-      DataStore.getEmployees(),
-      DataStore.getNominations(),
-      DataStore.getReplies(),
-      DataStore.getSettings(),
-    ]);
+    const viewer = state.me ? state.me.email : await DataStore.getSession();
+    const { employees, nominations, replies, settings } = await DataStore.loadAll(viewer || '');
     Object.assign(state, { employees, nominations, replies, settings });
     empIndex = new Map(employees.map((e) => [norm(e.email), e]));
     if (state.me) state.me = byEmail(state.me.email) || null;
@@ -237,8 +233,8 @@
     const emp = byEmail(e);
     if (!emp) return (err.textContent = '🎅 Santa can’t find that email in the employee directory. Check with HR!');
     state.me = emp;
-    await decryptMySecrets();
     await DataStore.setSession(emp.email);
+    await refresh();
     HolidayAudio.unlock();
     playIntro();
   }
@@ -292,6 +288,7 @@
     renderCategories();
     renderComposerMode();
     renderRecipients();
+    renderAdminDashCard();
     renderStats();
     renderSent();
     renderLeaderboard();
@@ -553,18 +550,64 @@
   }
 
   /* --------------------------------------------------------- side panels */
+  function renderAdminDashCard() {
+    const card = $('#admin-summary-card');
+    if (!card) return;
+    if (!isAdmin()) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    const santas = new Set(state.nominations.map((n) => norm(n.toEmail))).size;
+    const secretCount = state.nominations.filter((n) => n.isSecret || n.category === 'secret').length;
+    const top = leaderboard().slice(0, 3);
+    const medals = ['🥇', '🥈', '🥉'];
+    card.innerHTML = `
+      <h3><span>⚙️ Admin Summary</span><span class="muted small">${DataStore.mode === 'api' ? '🟢 Live DB' : '💾 Local'}</span></h3>
+      <div class="admin-dash-grid">
+        <div class="admin-dash-stat"><div class="num">${state.nominations.length}</div><div class="lbl">Total thanks</div></div>
+        <div class="admin-dash-stat"><div class="num">${santas}</div><div class="lbl">Santas named</div></div>
+        <div class="admin-dash-stat"><div class="num">${secretCount}</div><div class="lbl">Secret Santas</div></div>
+        <div class="admin-dash-stat"><div class="num">${state.replies.length}</div><div class="lbl">Thank-you backs</div></div>
+      </div>
+      ${
+        top.length
+          ? `<ul class="admin-dash-top">${top
+              .map((r, i) => `<li><span>${medals[i]} ${esc(r.emp.name)}</span><b>${r.count} 🎅</b></li>`)
+              .join('')}</ul>`
+          : '<p class="muted small" style="margin:0 0 12px">No nominations submitted yet.</p>'
+      }
+      <button class="btn btn-sm btn-primary" data-open-admin="summary" type="button">📊 Open Full Admin Summary</button>`;
+  }
+
   function renderStats() {
     const rec = receivedNoms();
     const sent = sentNoms();
-    const byCat = CAT_KEYS.map((k) => `<span>${CATEGORIES[k].icon} ${rec.filter((n) => n.category === k).length}</span>`).join('');
+    const labels = { team: 'Team', floor: 'Floor', guardian: 'Guardian', secret: 'Secret' };
+    const byCat = CAT_KEYS.map(
+      (k) => `<button type="button" data-open-drawer><span>${CATEGORIES[k].icon} ${labels[k]}</span><span>${rec.filter((n) => n.category === k).length}</span></button>`
+    ).join('');
+    const preview = rec.slice(0, 3).map((n) => {
+      const who = n.isSecret ? '🤫 Your Secret Santa' : empOrGhost(n.fromEmail).name;
+      const msg = nomMessage(n);
+      return `<button type="button" class="stats-preview-item" data-open-drawer>
+        <div class="stats-preview-head"><span>${esc(who)}</span><span>${timeAgo(n.createdAt)}</span></div>
+        <div class="stats-preview-msg">${esc(CATEGORIES[n.category]?.icon || '')} ${esc(CATEGORIES[n.category]?.label || '')} · ${esc(msg)}</div>
+      </button>`;
+    }).join('');
     $('#stats-card').innerHTML = `
       <h3>🎅 Your Santa Stats</h3>
       <div class="stat-row">
         <div class="stat"><div class="num">${rec.length}</div><div class="lbl">Times named Santa</div></div>
         <div class="stat"><div class="num">${sent.length}</div><div class="lbl">Thanks sent</div></div>
       </div>
-      <div class="cat-breakdown" title="Received by category">${byCat}</div>
-      ${rec.length ? '<button class="btn btn-sm btn-gold" data-open-drawer type="button">📬 Open Santa Inbox</button>' : ''}`;
+      <div class="cat-breakdown" title="Received by category — click to view details">${byCat}</div>
+      ${
+        rec.length
+          ? `<div class="stats-preview"><div class="stats-preview-title">Latest received</div>${preview}</div>`
+          : '<p class="stats-preview-empty">No shoutouts received yet — tap the button below to check your inbox anytime.</p>'
+      }
+      <button class="btn btn-sm btn-gold" data-open-drawer type="button">📬 View All Details / Santa Inbox${rec.length ? ` (${rec.length})` : ''}</button>`;
   }
 
   function renderSent() {
@@ -1076,11 +1119,11 @@
   function renderSummary() {
     const rows = summaryRows();
     const santas = new Set(state.nominations.map((n) => norm(n.toEmail))).size;
-    const givers = new Set(state.nominations.map((n) => norm(n.fromEmail))).size;
+    const givers = new Set(state.nominations.filter((n) => n.fromEmail && n.fromEmail !== '[secret]').map((n) => norm(n.fromEmail))).size;
     $('#summary-stats').innerHTML = [
       [state.employees.length, 'Employees'],
       [state.nominations.length, 'Total thanks'],
-      [`${santas} / ${givers}`, 'Santas named / givers'],
+      [`${santas} / ${givers}`, 'Santas named / public givers'],
       [state.replies.length, 'Thank-you backs'],
     ]
       .map(([n, l]) => `<div class="stat"><div class="num">${n}</div><div class="lbl">${l}</div></div>`)
@@ -1104,6 +1147,20 @@
           <td class="num">${r.secret ? `<span class="secret-badge">🤫 Yes (${r.secret})</span>` : '<span class="muted">—</span>'}</td><td class="num">${r.repliesSent}</td></tr>`
         )
         .join('')}</tbody></table>`;
+
+    const recent = [...state.nominations].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50);
+    $('#summary-activity').innerHTML = recent.length
+      ? `<table><thead><tr><th>Date</th><th>From</th><th>To</th><th>Category</th><th>Message</th></tr></thead><tbody>
+        ${recent
+          .map((n) => {
+            const isSec = n.isSecret || n.category === 'secret';
+            const fromLabel = isSec ? '<span class="secret-badge">🤫 Secret Santa</span>' : esc(empOrGhost(n.fromEmail).name);
+            const toLabel = esc(empOrGhost(n.toEmail).name);
+            const msgCell = isSec ? '<span class="muted">🔒 Private — Recipient Only</span>' : esc(n.message);
+            return `<tr><td>${esc(timeAgo(n.createdAt))}</td><td>${fromLabel}</td><td>${toLabel}</td><td>${catPill(n.category)}</td><td style="white-space:normal;min-width:220px">${msgCell}</td></tr>`;
+          })
+          .join('')}</tbody></table>`
+      : '<div class="empty">No nominations yet.</div>';
   }
 
   function exportNominations() {
@@ -1262,6 +1319,8 @@
     // Delegated: open drawer / reply
     document.addEventListener('click', (e) => {
       if (e.target.closest('[data-open-drawer]')) openDrawer();
+      const adm = e.target.closest('[data-open-admin]');
+      if (adm) openAdmin(adm.dataset.openAdmin || 'summary');
       const r = e.target.closest('[data-reply]');
       if (r) openReply(r.dataset.reply);
       if (e.target.closest('[data-close-modal]')) closeModals();
@@ -1422,10 +1481,45 @@
       }
     });
 
+    // Live multi-device sync from Neon Postgres
+    let syncing = false;
+    async function syncFromServer() {
+      if (syncing || DataStore.mode !== 'api' || !state.me || $('#dashboard').hidden) return;
+      if (document.visibilityState !== 'visible') return;
+      syncing = true;
+      try {
+        const before = unreadCount();
+        await refresh();
+        if (!state.me) return logout();
+        renderAll();
+        if ($('#notif-drawer').classList.contains('open')) renderDrawer();
+        if (!$('#admin-modal').hidden && isAdmin()) {
+          const active = $('[data-atab].active')?.dataset.atab;
+          if (active && active !== 'upload' && active !== 'branding') switchAdminTab(active);
+        }
+        if (unreadCount() > before) {
+          HolidayAudio.chime('notify');
+          maybeShowSanta();
+          if (!receivedNoms().some((n) => !n.read && !shownSet.has(n.id))) {
+            toast('🔔 New notification in your Santa Inbox!', 'info');
+          }
+        }
+      } catch (err) {
+        console.warn('[sync]', err.message);
+      } finally {
+        syncing = false;
+      }
+    }
+    setInterval(syncFromServer, 15000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') syncFromServer();
+    });
+
     // keep relative times fresh
     setInterval(() => {
       if (state.me && !$('#dashboard').hidden) {
         renderBanner();
+        renderStats();
         renderSent();
       }
     }, 60000);
