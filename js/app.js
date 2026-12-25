@@ -19,6 +19,8 @@
   const EMOJIS = ['🙏', '❤️', '🎄', '🤗', '⭐', '🥂'];
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const SHOWN_KEY = 'officeSanta.v2.santaShown';
+  const ADMIN_EMAILS = new Set(['hrishikesh.k@quickinsure.co.in']);
+  const isAdmin = () => !!(state.me && ADMIN_EMAILS.has(norm(state.me.email)));
 
   const state = {
     me: null,
@@ -218,30 +220,12 @@
   }
 
   /* ---------------------------------------------------------------- login */
-  function renderLogin() {
-    const groups = {};
-    for (const e of state.employees) (groups[e.team] ||= []).push(e);
-    $('#demo-select').innerHTML =
-      '<option value="">— Pick an employee —</option>' +
-      Object.keys(groups)
-        .sort()
-        .map(
-          (t) =>
-            `<optgroup label="${esc(t)}">${groups[t]
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map((e) => `<option value="${esc(e.email)}">${esc(e.name)}${e.empId ? ' · ' + esc(e.empId) : ''}</option>`)
-              .join('')}</optgroup>`
-        )
-        .join('');
-  }
-
   function showLogin() {
     $('#dashboard').hidden = true;
     $('#intro').hidden = true;
     $('#intro-sky').hidden = true;
     $('#login-screen').hidden = false;
     renderBranding();
-    renderLogin();
   }
 
   async function login(email) {
@@ -315,7 +299,8 @@
 
   function renderHeader() {
     const me = state.me;
-    $('#me-chip').innerHTML = `${avatar(me, 'sm')}<div><div class="me-name">${esc(me.name)}</div><div class="me-meta">${esc(me.team)} · ${esc(me.floor)}</div></div>`;
+    $('#me-chip').innerHTML = `${avatar(me, 'sm')}<div><div class="me-name">${esc(me.name)}</div><div class="me-meta">${esc(me.team)} · ${esc(me.floor)}${isAdmin() ? ' · Admin' : ''}</div></div>`;
+    $('#admin-btn').hidden = !isAdmin();
     const n = unreadCount();
     const badge = $('#bell-badge');
     badge.hidden = n === 0;
@@ -839,6 +824,7 @@
 
   /* ---------------------------------------------------------------- admin */
   function openAdmin(tab = 'upload') {
+    if (!isAdmin()) return toast('Admin access is restricted to authorized admins only.', 'error');
     switchAdminTab(tab);
     openModal('#admin-modal');
   }
@@ -1044,7 +1030,6 @@
   }
 
   function afterDirectoryChange() {
-    renderLogin();
     if (state.me) renderAll();
     else if (sessionStorage.getItem(DataStore.PREFIX + 'session')) {
       toast('Your email is no longer in the directory — logging you out.', 'error');
@@ -1159,16 +1144,6 @@
       e.preventDefault();
       login($('#login-email').value);
     });
-    $('#demo-login-btn').addEventListener('click', () => {
-      const v = $('#demo-select').value;
-      if (!v) return ($('#login-error').textContent = 'Pick a demo employee from the list first.');
-      $('#login-email').value = v;
-      login(v);
-    });
-    $('#demo-select').addEventListener('change', (e) => {
-      if (e.target.value) $('#login-email').value = e.target.value;
-    });
-    $('#login-admin-btn').addEventListener('click', () => openAdmin('upload'));
 
     $('#intro-skip').addEventListener('click', finishIntro);
     $('#intro-enter').addEventListener('click', finishIntro);
@@ -1428,14 +1403,17 @@
       const before = state.me ? unreadCount() : 0;
       await refresh();
       renderBranding();
-      if (!$('#login-screen').hidden) return renderLogin();
+      if (!$('#login-screen').hidden) return;
       if (!state.me) return logout();
       if ($('#dashboard').hidden) return;
       renderAll();
       if ($('#notif-drawer').classList.contains('open')) renderDrawer();
       if (!$('#admin-modal').hidden) {
-        const active = $('[data-atab].active').dataset.atab;
-        if (active !== 'upload') switchAdminTab(active);
+        if (!isAdmin()) closeModals();
+        else {
+          const active = $('[data-atab].active').dataset.atab;
+          if (active !== 'upload') switchAdminTab(active);
+        }
       }
       if (unreadCount() > before) {
         HolidayAudio.chime('notify');
@@ -1462,6 +1440,7 @@
     const sessionEmail = await DataStore.getSession();
     if (sessionEmail && byEmail(sessionEmail)) {
       state.me = byEmail(sessionEmail);
+      await decryptMySecrets();
       // audio needs a user gesture; resume on first interaction
       addEventListener('pointerdown', () => HolidayAudio.unlock(), { once: true });
       enterDashboard();

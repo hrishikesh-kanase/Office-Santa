@@ -2,7 +2,7 @@
 (function (global) {
   'use strict';
 
-  const emp = (empId, name, doj, email, manager, team) => ({
+  const emp = (empId, name, doj, email, manager, team, role = '') => ({
     empId,
     name: name.replace(/\s+/g, ' ').trim(),
     doj,
@@ -10,7 +10,7 @@
     manager: manager.trim(),
     team: team.replace(/\s+/g, ' ').trim(),
     floor: 'Main Floor',
-    role: '',
+    role,
   });
 
   const employees = [
@@ -133,7 +133,7 @@
     emp('Quick-768', 'Prasanna Pimpalnerkar', '4-May-26', 'prasanna.p@quickinsure.co.in', 'Vijaylaxmi Achaler', 'Team Non Motor'),
     emp('Quick-381', 'Komal Sonawane', '22-Jul-24', 'komal.s@quickinsure.co.in', 'Vijaylaxmi Achaler', 'Team Non Motor'),
     emp('Quick-156', 'Samarth Dhone', '1-Apr-22', 'samarth.dhone@quickinsure.co.in', 'Sreekanth Naidu', 'Team Non Motor'),
-    emp('Quick-536', 'Hrishikesh Kanase', '17-Nov-21', 'hrishikesh.k@quickinsure.co.in', 'Anand Shrikhande', 'Team Non Motor'),
+    emp('Quick-536', 'Hrishikesh Kanase', '17-Nov-21', 'hrishikesh.k@quickinsure.co.in', 'Anand Shrikhande', 'Team Non Motor', 'Admin'),
     emp('Quick-120', 'Sreekanth Naidu', '8-Jun-21', 'shreekanth.naidu@quickinsure.co.in', 'Hrishikesh Kanase', 'Team Non Motor'),
     emp('Quick-114', 'Vijaylaxmi Achaler', '1-Apr-21', 'vijaylaxmi.achaler@quickinsure.co.in', 'Hrishikesh Kanase', 'Team Non Motor'),
     emp('Quick-121', 'Pallavi Patil', '3-Jul-21', 'pallavi.patil@quickinsure.co.in', 'Hrishikesh Kanase', 'Team Non Motor'),
