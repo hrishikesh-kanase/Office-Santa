@@ -27,6 +27,7 @@
     session: PREFIX + 'session',
   };
   const DEFAULT_SETTINGS = { allowSelfNomination: false, showLeaderboard: true, companyLogo: '' };
+  const MIGRATED_KEY = PREFIX + 'migratedToDb';
   const API_URL = '/api/store';
 
   const uid = () =>
@@ -87,6 +88,7 @@
     const list = (key) => adapter.get(key, []);
     let mode = 'local'; // 'api' | 'local'
     let cached = null;
+    let lastSync = { nominations: 0, replies: 0 };
 
     async function localLoadAll() {
       const [employees, nominations, replies, settings] = await Promise.all([
@@ -109,6 +111,9 @@
       get mode() {
         return mode;
       },
+      get lastSync() {
+        return lastSync;
+      },
 
       async init(seed) {
         if (location.protocol === 'http:' || location.protocol === 'https:') {
@@ -120,6 +125,34 @@
               cached = await apiGet(session.get());
             } else {
               cached = probe;
+            }
+            // One-time automatic migration of any earlier browser-local nominations/replies to Neon Postgres
+            try {
+              if (!localStorage.getItem(MIGRATED_KEY)) {
+                const rawNoms = await adapter.get(KEYS.nominations, []);
+                const rawReps = await adapter.get(KEYS.replies, []);
+                const localNoms = Array.isArray(rawNoms)
+                  ? rawNoms.filter((n) => norm(n?.fromEmail).includes('@') && norm(n?.toEmail).includes('@'))
+                  : [];
+                const localReps = Array.isArray(rawReps) ? rawReps : [];
+                if (localNoms.length || localReps.length) {
+                  const syncRes = await apiPost({
+                    action: 'syncLocal',
+                    nominations: localNoms,
+                    replies: localReps,
+                  });
+                  lastSync = {
+                    nominations: syncRes.syncedNominations || 0,
+                    replies: syncRes.syncedReplies || 0,
+                  };
+                  localStorage.setItem(MIGRATED_KEY, new Date().toISOString());
+                  cached = await apiGet(session.get());
+                } else {
+                  localStorage.setItem(MIGRATED_KEY, 'none');
+                }
+              }
+            } catch (syncErr) {
+              console.warn('[DataStore] Local-to-Neon migration deferred:', syncErr.message);
             }
             return;
           } catch (err) {

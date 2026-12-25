@@ -1531,6 +1531,10 @@
     await DataStore.init(window.SEED);
     await refresh();
     bindEvents();
+    if (DataStore.lastSync && (DataStore.lastSync.nominations > 0 || DataStore.lastSync.replies > 0)) {
+      const n = DataStore.lastSync.nominations;
+      toast(`☁️ Synced <b>${n}</b> earlier nomination${n === 1 ? '' : 's'} from this device!`, 'info', 5000);
+    }
     const sessionEmail = await DataStore.getSession();
     if (sessionEmail && byEmail(sessionEmail)) {
       state.me = byEmail(sessionEmail);

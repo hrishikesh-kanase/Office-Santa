@@ -452,6 +452,66 @@ export async function POST(request) {
       return json({ ok: true });
     }
 
+    if (action === 'syncLocal') {
+      const nominations = Array.isArray(body.nominations) ? body.nominations : [];
+      const replies = Array.isArray(body.replies) ? body.replies : [];
+      let syncedNominations = 0;
+      let syncedReplies = 0;
+
+      for (const n of nominations) {
+        const fromEmail = norm(n?.fromEmail);
+        const toEmail = norm(n?.toEmail);
+        if (!fromEmail.includes('@') || !toEmail.includes('@')) continue;
+        const category = VALID_CATEGORIES.has(n?.category) ? n.category : 'floor';
+        const isSecret = !!n?.isSecret || category === 'secret';
+        const id = n?.id ? String(n.id) : uid();
+        const batchId = n?.batchId ? String(n.batchId) : id;
+        const message = isSecret ? '' : String(n?.message || '').slice(0, 500);
+        const encMsg = isSecret && n?.encryptedMessage ? JSON.stringify(n.encryptedMessage) : null;
+        const read = !!n?.read;
+        const parsedTime = n?.createdAt ? Date.parse(n.createdAt) : NaN;
+        const createdAt = Number.isNaN(parsedTime) ? new Date().toISOString() : new Date(parsedTime).toISOString();
+
+        const inserted = await sql`
+          INSERT INTO os_nominations (id, from_email, to_email, category, is_secret, message, encrypted_message, batch_id, read, created_at)
+          SELECT ${id}, ${fromEmail}, ${toEmail}, ${category}, ${isSecret}, ${message}, ${encMsg}::jsonb, ${batchId}, ${read}, ${createdAt}::timestamptz
+          WHERE NOT EXISTS (
+            SELECT 1 FROM os_nominations
+            WHERE id = ${id} OR (from_email = ${fromEmail} AND to_email = ${toEmail} AND category = ${category})
+          )
+          RETURNING id
+        `;
+        if (inserted.length) syncedNominations++;
+      }
+
+      for (const r of replies) {
+        const nominationId = String(r?.nominationId || '');
+        const fromEmail = norm(r?.fromEmail);
+        const emoji = String(r?.emoji || '🙏').slice(0, 12);
+        const message = String(r?.message || '').trim().slice(0, 300);
+        if (!nominationId || !fromEmail.includes('@') || !message) continue;
+        const nomRows = await sql`
+          SELECT from_email FROM os_nominations WHERE id = ${nominationId} LIMIT 1
+        `;
+        if (!nomRows.length) continue;
+        const toEmail = norm(nomRows[0].from_email);
+        const id = r?.id ? String(r.id) : uid();
+        const read = !!r?.read;
+        const parsedTime = r?.createdAt ? Date.parse(r.createdAt) : NaN;
+        const createdAt = Number.isNaN(parsedTime) ? new Date().toISOString() : new Date(parsedTime).toISOString();
+
+        const inserted = await sql`
+          INSERT INTO os_replies (id, nomination_id, from_email, to_email, emoji, message, read, created_at)
+          VALUES (${id}, ${nominationId}, ${fromEmail}, ${toEmail}, ${emoji}, ${message}, ${read}, ${createdAt}::timestamptz)
+          ON CONFLICT (id) DO NOTHING
+          RETURNING id
+        `;
+        if (inserted.length) syncedReplies++;
+      }
+
+      return json({ ok: true, syncedNominations, syncedReplies });
+    }
+
     if (action === 'updateSettings') {
       if (!assertAdmin(body.actorEmail)) return json({ ok: false, error: 'Admin access required.' }, 403);
       const patch = body.patch || {};
