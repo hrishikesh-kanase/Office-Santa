@@ -365,6 +365,13 @@ th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid #f6e6e8; 
 th { background: #fbeef0; color: var(--red-dark); position: sticky; top: 0; font-weight: 600; }
 td.num, th.num { text-align: right; }
 .del-btn { border: 0; background: none; cursor: pointer; color: var(--red); font-size: 0.9rem; }
+.dir-actions { display: inline-flex; align-items: center; gap: 6px; }
+.edit-btn, .save-btn, .cancel-btn { border: 0; background: none; cursor: pointer; font-size: 0.95rem; padding: 4px 6px; border-radius: 8px; }
+.edit-btn:hover { background: var(--red-soft); }
+.save-btn { background: var(--green); color: #fff; font-size: 0.8rem; font-weight: 600; padding: 5px 10px; }
+.cancel-btn { background: #f3e6e8; color: var(--ink); font-size: 0.8rem; padding: 5px 8px; }
+.dir-edit-input { min-width: 120px; width: 100%; padding: 6px 8px !important; font-size: 0.82rem !important; border-radius: 8px !important; }
+tr.editing { background: #fff8e6; }
 .add-emp { display: grid; grid-template-columns: repeat(5, 1fr) auto; gap: 8px; margin-bottom: 10px; }
 .add-emp input { padding: 9px 10px; }
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }

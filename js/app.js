@@ -37,6 +37,7 @@
     replyTarget: null,
     replyEmoji: EMOJIS[0],
     pendingImport: null,
+    editingEmp: null,
   };
   let empIndex = new Map();
   const secretPlaintext = new Map();
@@ -862,6 +863,7 @@
     if (focusable) setTimeout(() => focusable.focus(), 50);
   }
   function closeModals() {
+    state.editingEmp = null;
     $$('.modal').forEach((m) => (m.hidden = true));
   }
 
@@ -942,6 +944,7 @@
   }
 
   function switchAdminTab(tab) {
+    state.editingEmp = null;
     $$('[data-atab]').forEach((t) => t.classList.toggle('active', t.dataset.atab === tab));
     $$('[data-apanel]').forEach((p) => (p.hidden = p.dataset.apanel !== tab));
     if (tab === 'directory') renderDirectory();
@@ -1090,18 +1093,74 @@
   }
 
   function renderDirectory() {
+    const teamOpts = $('#team-options');
+    if (teamOpts) {
+      const teams = [...new Set(state.employees.map((e) => e.team).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      teamOpts.innerHTML = teams.map((t) => `<option value="${esc(t)}"></option>`).join('');
+    }
+    const mgrOpts = $('#manager-options');
+    if (mgrOpts) {
+      const managers = [
+        ...new Set([
+          ...state.employees.map((e) => e.manager).filter(Boolean),
+          ...state.employees.map((e) => e.name).filter(Boolean),
+        ]),
+      ].sort((a, b) => a.localeCompare(b));
+      mgrOpts.innerHTML = managers.map((m) => `<option value="${esc(m)}"></option>`).join('');
+    }
+
     const q = ($('#dir-search').value || '').toLowerCase();
     const list = state.employees
       .filter((e) => !q || [e.empId, e.name, e.email, e.team, e.manager, e.doj, e.floor, e.role].join(' ').toLowerCase().includes(q))
       .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name));
     $('#dir-table').innerHTML = `<table><thead><tr><th>Emp ID</th><th>Name</th><th>Email ID</th><th>Team</th><th>Manager</th><th>DOJ</th><th></th></tr></thead><tbody>
       ${list
-        .map(
-          (e) => `<tr><td>${esc(e.empId)}</td><td>${esc(e.name)}</td><td>${esc(e.email)}</td><td>${esc(e.team)}</td><td>${esc(e.manager)}</td><td>${esc(e.doj)}</td>
-          <td><button class="del-btn" data-del="${esc(e.email)}" title="Remove ${esc(e.name)}" aria-label="Remove ${esc(e.name)}">🗑️</button></td></tr>`
-        )
+        .map((e) => {
+          const emailKey = norm(e.email);
+          const isEditing = state.editingEmp === emailKey;
+          if (isEditing) {
+            return `<tr class="editing" data-row-email="${esc(emailKey)}">
+              <td>${esc(e.empId)}</td>
+              <td>${esc(e.name)}</td>
+              <td>${esc(e.email)}</td>
+              <td><input class="dir-edit-input" data-edit-field="team" list="team-options" value="${esc(e.team)}" aria-label="Team for ${esc(e.name)}" /></td>
+              <td><input class="dir-edit-input" data-edit-field="manager" list="manager-options" value="${esc(e.manager)}" placeholder="Manager name" aria-label="Manager for ${esc(e.name)}" /></td>
+              <td>${esc(e.doj)}</td>
+              <td><span class="dir-actions">
+                <button type="button" class="save-btn" data-save="${esc(emailKey)}">Save</button>
+                <button type="button" class="cancel-btn" data-cancel-edit aria-label="Cancel edit">✕</button>
+              </span></td>
+            </tr>`;
+          }
+          return `<tr><td>${esc(e.empId)}</td><td>${esc(e.name)}</td><td>${esc(e.email)}</td><td>${esc(e.team)}</td><td>${esc(e.manager)}</td><td>${esc(e.doj)}</td>
+          <td><span class="dir-actions">
+            <button type="button" class="edit-btn" data-edit="${esc(emailKey)}" title="Edit team &amp; manager for ${esc(e.name)}" aria-label="Edit ${esc(e.name)}">✏️</button>
+            <button type="button" class="del-btn" data-del="${esc(emailKey)}" title="Remove ${esc(e.name)}" aria-label="Remove ${esc(e.name)}">🗑️</button>
+          </span></td></tr>`;
+        })
         .join('') || '<tr><td colspan="7" class="muted">No employees match.</td></tr>'}
       </tbody></table><div class="muted small" style="padding:8px 12px">${list.length} of ${state.employees.length} employees</div>`;
+  }
+
+  async function saveDirectoryEdit(email, tr) {
+    if (!tr) return;
+    const teamInput = tr.querySelector('[data-edit-field="team"]');
+    const mgrInput = tr.querySelector('[data-edit-field="manager"]');
+    const team = String(teamInput?.value || '').replace(/\s+/g, ' ').trim();
+    const manager = String(mgrInput?.value || '').replace(/\s+/g, ' ').trim();
+    if (!team) {
+      toast('Team name cannot be empty.', 'error');
+      teamInput?.focus();
+      return;
+    }
+    const existing = byEmail(email);
+    if (!existing) return toast('Employee not found in directory.', 'error');
+    await DataStore.upsertEmployees([{ ...existing, team, manager }]);
+    state.editingEmp = null;
+    await refresh();
+    renderDirectory();
+    afterDirectoryChange();
+    toast(`✅ Updated <b>${esc(existing.name)}</b> — Team: ${esc(team)}${manager ? `, Manager: ${esc(manager)}` : ''}`);
   }
 
   function summaryRows() {
@@ -1392,6 +1451,34 @@
 
     $('#dir-search').addEventListener('input', renderDirectory);
     $('#dir-table').addEventListener('click', async (e) => {
+      const editBtn = e.target.closest('[data-edit]');
+      if (editBtn) {
+        state.editingEmp = norm(editBtn.dataset.edit);
+        renderDirectory();
+        const teamInput = $('#dir-table [data-edit-field="team"]');
+        if (teamInput) {
+          teamInput.focus();
+          teamInput.select();
+        }
+        return;
+      }
+      if (e.target.closest('[data-cancel-edit]')) {
+        state.editingEmp = null;
+        renderDirectory();
+        return;
+      }
+      const saveBtn = e.target.closest('[data-save]');
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        try {
+          await saveDirectoryEdit(saveBtn.dataset.save, saveBtn.closest('tr'));
+        } catch (err) {
+          toast(esc(err.message || 'Could not update employee.'), 'error');
+        } finally {
+          saveBtn.disabled = false;
+        }
+        return;
+      }
       const b = e.target.closest('[data-del]');
       if (!b) return;
       const emp = byEmail(b.dataset.del);
@@ -1401,17 +1488,43 @@
       renderDirectory();
       afterDirectoryChange();
     });
+    $('#dir-table').addEventListener('keydown', async (e) => {
+      if (!e.target.classList?.contains('dir-edit-input')) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        state.editingEmp = null;
+        renderDirectory();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const tr = e.target.closest('tr');
+        const email = tr?.dataset.rowEmail;
+        if (email) {
+          try {
+            await saveDirectoryEdit(email, tr);
+          } catch (err) {
+            toast(esc(err.message || 'Could not update employee.'), 'error');
+          }
+        }
+      }
+    });
     $('#add-emp-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target));
       if (!EMAIL_RE.test(norm(fd.email))) return toast('Please enter a valid email ID.', 'error');
-      const existed = !!byEmail(fd.email);
-      await DataStore.upsertEmployees([fd]);
+      const existing = byEmail(fd.email);
+      const merged = existing
+        ? {
+            ...existing,
+            ...Object.fromEntries(Object.entries(fd).filter(([, v]) => String(v || '').trim() !== '')),
+          }
+        : fd;
+      await DataStore.upsertEmployees([merged]);
       await refresh();
       e.target.reset();
       renderDirectory();
       afterDirectoryChange();
-      toast(existed ? `Updated ${esc(fd.name)} (matched by email).` : `Added ${esc(fd.name)} to the directory.`);
+      toast(existing ? `Updated ${esc(merged.name)} (matched by email).` : `Added ${esc(merged.name)} to the directory.`);
     });
 
     $('#set-leaderboard').addEventListener('change', async (e) => {
@@ -1471,7 +1584,9 @@
         if (!isAdmin()) closeModals();
         else {
           const active = $('[data-atab].active').dataset.atab;
-          if (active !== 'upload') switchAdminTab(active);
+          if (active === 'summary') renderSummary();
+          else if (active === 'directory' && !state.editingEmp) renderDirectory();
+          else if (active === 'branding') renderBranding();
         }
       }
       if (unreadCount() > before) {
@@ -1495,7 +1610,8 @@
         if ($('#notif-drawer').classList.contains('open')) renderDrawer();
         if (!$('#admin-modal').hidden && isAdmin()) {
           const active = $('[data-atab].active')?.dataset.atab;
-          if (active && active !== 'upload' && active !== 'branding') switchAdminTab(active);
+          if (active === 'summary') renderSummary();
+          else if (active === 'directory' && !state.editingEmp) renderDirectory();
         }
         if (unreadCount() > before) {
           HolidayAudio.chime('notify');

@@ -291,13 +291,15 @@
 
       <div class="admin-panel" data-apanel="directory" hidden>
         <form id="add-emp-form" class="add-emp">
+          <input name="empId" placeholder="Emp ID" />
           <input name="name" placeholder="Employee name" required />
           <input name="email" type="email" placeholder="Email ID" required />
-          <input name="team" placeholder="Team" required />
-          <input name="floor" placeholder="Floor (Main Floor)" />
-          <input name="role" placeholder="Role / Guardian" />
+          <input name="team" list="team-options" placeholder="Team" required />
+          <input name="manager" list="manager-options" placeholder="Manager name" />
           <button class="btn btn-sm btn-primary" type="submit">Add</button>
         </form>
+        <datalist id="team-options"></datalist>
+        <datalist id="manager-options"></datalist>
         <input id="dir-search" type="search" placeholder="🔍 Search directory…" />
         <div id="dir-table" class="table-wrap"></div>
       </div>
